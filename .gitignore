@@ -1,0 +1,31 @@
+# Secrets — never commit these
+quiz-vending/functions/.env
+quiz-vending/functions/serviceAccountKey.json
+quiz-vending/esp32/src/credentials.h
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Firebase
+.firebase/
+firebase-debug.log
+firebase-debug.*.log
+firestore-debug.log
+ui-debug.log
+.runtimeconfig.json
+
+# Flutter / Dart
+quiz-vending/app/.dart_tool/
+quiz-vending/app/.flutter-plugins
+quiz-vending/app/.flutter-plugins-dependencies
+quiz-vending/app/build/
+quiz-vending/app/android/.gradle/
+quiz-vending/app/android/local.properties
+quiz-vending/app/android/key.properties
+quiz-vending/app/ios/Pods/
+quiz-vending/app/ios/.symlinks/
+
+# OS
+.DS_Store
+Thumbs.db

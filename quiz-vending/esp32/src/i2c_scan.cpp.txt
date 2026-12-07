@@ -1,0 +1,138 @@
+// PCA9685 ALIVE TEST — paste this over main.cpp temporarily
+// Scans the I2C bus, then read/write-tests the PCA9685 registers.
+// Restore main.cpp when done.
+//
+// ── SAFE BY DESIGN ────────────────────────────────────────────────────
+// Run this with V+ EMPTY and NO SERVO ATTACHED. Nothing can draw current,
+// so nothing can burn. This only proves the chip talks.
+//
+// Wiring for this test only:
+//   PCA9685 VCC → ESP32 3V3     (logic power)
+//   PCA9685 GND → ESP32 GND
+//   PCA9685 SDA → ESP32 GPIO 21
+//   PCA9685 SCL → ESP32 GPIO 22
+//   PCA9685 V+  → NOTHING
+//   Servos      → NOTHING
+
+#include <Arduino.h>
+#include <Wire.h>
+
+#define SDA_PIN       21
+#define SCL_PIN       22
+#define PCA_ADDR      0x40   // default; A0-A5 jumpers all open
+#define PCA_ALLCALL   0x70   // PCA9685 also answers here by default
+
+#define REG_MODE1     0x00
+#define REG_PRESCALE  0xFE
+
+// ── Register helpers ──────────────────────────────────────────────────
+bool writeReg(uint8_t addr, uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(addr);
+  Wire.write(reg);
+  Wire.write(val);
+  return Wire.endTransmission() == 0;
+}
+
+bool readReg(uint8_t addr, uint8_t reg, uint8_t &out) {
+  Wire.beginTransmission(addr);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom((int)addr, 1) != 1) return false;
+  out = Wire.read();
+  return true;
+}
+
+// ── Step 1: who is on the bus ─────────────────────────────────────────
+int scanBus() {
+  Serial.println("\n[1] Scanning I2C bus...");
+  int found = 0;
+  for (uint8_t addr = 0x03; addr <= 0x77; addr++) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() == 0) {
+      Serial.printf("    device at 0x%02X", addr);
+      if (addr == PCA_ADDR)    Serial.print("  <- PCA9685 (default addr)");
+      if (addr == PCA_ALLCALL) Serial.print("  <- PCA9685 all-call addr");
+      Serial.println();
+      found++;
+    }
+  }
+  if (found == 0) {
+    Serial.println("    NOTHING FOUND.");
+    Serial.println("    -> check VCC/GND, check SDA=21 SCL=22 not swapped,");
+    Serial.println("       check solder joints on the header pins.");
+  }
+  return found;
+}
+
+// ── Step 2: can we read a register ────────────────────────────────────
+bool readTest() {
+  Serial.println("\n[2] Reading MODE1 register...");
+  uint8_t mode1;
+  if (!readReg(PCA_ADDR, REG_MODE1, mode1)) {
+    Serial.println("    READ FAILED — chip acks its address but won't talk.");
+    return false;
+  }
+  Serial.printf("    MODE1 = 0x%02X\n", mode1);
+  Serial.printf("    SLEEP bit: %s\n", (mode1 & 0x10) ? "1 (asleep)" : "0 (awake)");
+  Serial.printf("    AI bit:    %s\n", (mode1 & 0x20) ? "1" : "0");
+  return true;
+}
+
+// ── Step 3: can we write a register and read it back ──────────────────
+bool writeTest() {
+  Serial.println("\n[3] Write/readback test on PRESCALE...");
+
+  uint8_t mode1;
+  if (!readReg(PCA_ADDR, REG_MODE1, mode1)) return false;
+
+  // PRESCALE is only writable while the chip is asleep
+  if (!writeReg(PCA_ADDR, REG_MODE1, (mode1 & 0x7F) | 0x10)) {
+    Serial.println("    WRITE FAILED entering sleep.");
+    return false;
+  }
+
+  const uint8_t want = 121;  // 50 Hz with the nominal 25 MHz oscillator
+  if (!writeReg(PCA_ADDR, REG_PRESCALE, want)) {
+    Serial.println("    WRITE FAILED on PRESCALE.");
+    return false;
+  }
+
+  uint8_t got;
+  if (!readReg(PCA_ADDR, REG_PRESCALE, got)) {
+    Serial.println("    READBACK FAILED.");
+    return false;
+  }
+  Serial.printf("    wrote %u, read back %u\n", want, got);
+
+  // wake the chip again
+  writeReg(PCA_ADDR, REG_MODE1, mode1 & ~0x10);
+  delayMicroseconds(500);
+  writeReg(PCA_ADDR, REG_MODE1, (mode1 & ~0x10) | 0x80);  // RESTART
+
+  return got == want;
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(800);
+  Serial.println("\n\n=== PCA9685 ALIVE TEST ===");
+  Serial.println("V+ must be EMPTY and no servos attached.");
+
+  Wire.begin(SDA_PIN, SCL_PIN);
+  Wire.setClock(100000);   // slow and forgiving for this test
+
+  bool ok = scanBus() > 0 && readTest() && writeTest();
+
+  Serial.println("\n──────────────────────────────");
+  if (ok) {
+    Serial.println("RESULT: CHIP IS ALIVE AND HEALTHY.");
+    Serial.println("Register read AND write both work.");
+    Serial.println("Any servo problem from here is POWER or WIRING, not the chip.");
+  } else {
+    Serial.println("RESULT: CHIP DID NOT PASS.");
+    Serial.println("Do not connect V+ or servos yet.");
+  }
+  Serial.println("──────────────────────────────");
+}
+
+void loop() {}

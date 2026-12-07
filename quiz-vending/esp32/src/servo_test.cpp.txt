@@ -1,0 +1,57 @@
+// SERVO TEST — paste this over main.cpp temporarily
+// Drives one servo directly from ESP32 GPIO, no PCA9685 needed
+// Restore main.cpp when done
+
+#include <Arduino.h>
+
+#define SERVO_PIN   18    // connect servo signal wire here
+#define SERVO_FREQ  50    // 50Hz standard servo
+
+// 16-bit LEDC at 50Hz: 65536 counts = 20ms
+// 500us  = 0°   → 1638
+// 1500us = 90°  → 4915
+// 2500us = 180° → 8192
+
+void moveServo(uint32_t pulse_us) {
+  uint32_t count = (uint32_t)((pulse_us / 20000.0f) * 65536);
+  ledcWrite(0, count);
+  Serial.printf("[TEST] Pulse: %uus  count: %u\n", pulse_us, count);
+}
+
+void setup() {
+  Serial.begin(115200);
+  Serial.println("\n=== SERVO DIRECT TEST ===");
+
+  ledcSetup(0, SERVO_FREQ, 16);
+  ledcAttachPin(SERVO_PIN, 0);
+
+  Serial.println("→ 0° (500us)");
+  moveServo(500);
+  delay(1500);
+
+  Serial.println("→ 90° (1500us)");
+  moveServo(1500);
+  delay(1500);
+
+  Serial.println("→ 180° (2500us)");
+  moveServo(2500);
+  delay(1500);
+
+  Serial.println("→ back to 0°");
+  moveServo(500);
+  delay(1500);
+
+  Serial.println("Setup done — looping sweep");
+}
+
+void loop() {
+  // slow sweep 0 → 180 → 0
+  for (uint32_t us = 500; us <= 2500; us += 100) {
+    moveServo(us);
+    delay(100);
+  }
+  for (uint32_t us = 2500; us >= 500; us -= 100) {
+    moveServo(us);
+    delay(100);
+  }
+}

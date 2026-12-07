@@ -1,0 +1,159 @@
+#include <Arduino.h>
+#include <WiFiClientSecure.h>
+#include <PubSubClient.h>
+#include <ArduinoJson.h>
+#include <Wire.h>
+#include <Adafruit_PWMServoDriver.h>
+#include "credentials.h"
+
+// ── Config ────────────────────────────────────────────────────────────
+#define MQTT_PORT     8883
+#define MQTT_TOPIC    "vending/dispense"
+#define SERVO_ENABLED true    // set to false to test MQTT without servos
+
+// PCA9685
+#define PCA9685_ADDR  0x40       // default I2C address, A0-A5 jumpers open
+#define SERVO_FREQ    50         // Hz — standard servo PWM frequency
+#define OSC_FREQ      25000000   // nominal PCA9685 internal oscillator
+
+// ── Continuous rotation servos (MG90S CR) ─────────────────────────────
+// These have NO angle. A pulse means "spin at this speed in this direction"
+// and it keeps spinning for as long as the pulse keeps coming. So a dispense
+// is a DURATION, not a position.
+//
+// Pulse counts at 50Hz (1 count = 20000us / 4096 = 4.88us):
+//   205 = 1.0ms = full speed, one direction
+//   307 = 1.5ms = nominal stop  <- do not rely on this, see note below
+//   410 = 2.0ms = full speed, other direction
+#define SPIN_DISPENSE 410     // direction that pushes product out — may need 205
+#define SPIN_MS       700     // spin time per dispense — CALIBRATE THIS
+
+// Stop = kill the pulse entirely via the PCA9685 full-off bit. A continuous
+// rotation servo with no pulse stops dead. The 1.5ms "neutral" pulse is not
+// used because it drifts with oscillator tolerance and leaves the servo
+// creeping forever instead of stopping.
+#define PWM_FULL_OFF  4096
+
+// servoPin (1–7) → PCA9685 channel (0-indexed)
+// servoPin 1 → channel 0, servoPin 2 → channel 1, etc.
+inline int toChannel(int servoPin) { return servoPin - 1; }
+
+// ── Globals ───────────────────────────────────────────────────────────
+WiFiClientSecure       wifiClient;
+PubSubClient           mqttClient(wifiClient);
+Adafruit_PWMServoDriver pca(PCA9685_ADDR);
+
+// ── Servo actuation ───────────────────────────────────────────────────
+void servoStop(int ch) {
+  pca.setPWM(ch, 0, PWM_FULL_OFF);
+}
+
+void actuateServo(int servoPin) {
+  int ch = toChannel(servoPin);
+  Serial.printf("[SERVO] ch %d → spin %d for %dms\n", ch, SPIN_DISPENSE, SPIN_MS);
+  pca.setPWM(ch, 0, SPIN_DISPENSE);
+  delay(SPIN_MS);
+  servoStop(ch);
+  Serial.printf("[SERVO] ch %d → stopped\n", ch);
+}
+
+// ── MQTT message handler ──────────────────────────────────────────────
+void onMessage(char* topic, byte* payload, unsigned int length) {
+  Serial.printf("\n[MQTT] Message on %s\n", topic);
+
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, payload, length);
+  if (err) {
+    Serial.printf("[MQTT] JSON error: %s\n", err.c_str());
+    return;
+  }
+
+  int pin = doc["servoPin"] | 0;
+  if (pin < 1 || pin > 7) {
+    Serial.printf("[MQTT] Invalid servoPin: %d\n", pin);
+    return;
+  }
+
+  Serial.printf("[MQTT] Dispensing → servo %d (PCA9685 ch %d)\n",
+                pin, toChannel(pin));
+
+#if SERVO_ENABLED
+  actuateServo(pin);
+#else
+  Serial.println("[SERVO] Disabled — set SERVO_ENABLED true to activate");
+#endif
+}
+
+// ── WiFi ──────────────────────────────────────────────────────────────
+void connectWiFi() {
+  Serial.printf("\n[WiFi] Connecting to %s", WIFI_SSID);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.printf("\n[WiFi] Connected — IP %s\n",
+                WiFi.localIP().toString().c_str());
+}
+
+// ── MQTT ──────────────────────────────────────────────────────────────
+void connectMQTT() {
+  String clientId = "feeit-vending-" +
+                    String((uint32_t)ESP.getEfuseMac(), HEX);
+  while (!mqttClient.connected()) {
+    Serial.printf("[MQTT] Connecting as %s...\n", clientId.c_str());
+    if (mqttClient.connect(clientId.c_str(), MQTT_USER, MQTT_PASS)) {
+      Serial.println("[MQTT] Connected to HiveMQ Cloud");
+      mqttClient.subscribe(MQTT_TOPIC, 1);
+      Serial.printf("[MQTT] Subscribed to %s\n", MQTT_TOPIC);
+    } else {
+      Serial.printf("[MQTT] Failed (rc=%d) — retry in 5s\n",
+                    mqttClient.state());
+      delay(5000);
+    }
+  }
+}
+
+// ── Setup ─────────────────────────────────────────────────────────────
+void setup() {
+  Serial.begin(115200);
+  delay(500);
+  Serial.println("\n=== FEEIT Quiz Vending Machine ===");
+
+#if SERVO_ENABLED
+  Wire.begin(); // SDA=21, SCL=22 by default on ESP32
+  pca.begin();
+  pca.setOscillatorFrequency(OSC_FREQ);
+  pca.setPWMFreq(SERVO_FREQ);
+  delay(10);
+  // Silence every channel before anything can move. On a continuous rotation
+  // servo ANY pulse means "spin", so no-pulse is the only safe boot state.
+  for (int ch = 0; ch < 16; ch++) {
+    servoStop(ch);
+  }
+  Serial.println("[SERVO] PCA9685 ready — all channels off");
+#endif
+
+  wifiClient.setInsecure();
+  mqttClient.setServer(MQTT_HOST, MQTT_PORT);
+  mqttClient.setCallback(onMessage);
+  mqttClient.setKeepAlive(30);
+  mqttClient.setBufferSize(512);
+
+  connectWiFi();
+  connectMQTT();
+
+  Serial.println("\n[READY] Waiting for correct answers...\n");
+}
+
+// ── Loop ──────────────────────────────────────────────────────────────
+void loop() {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[WiFi] Lost connection — reconnecting...");
+    connectWiFi();
+  }
+  if (!mqttClient.connected()) {
+    connectMQTT();
+  }
+  mqttClient.loop();
+}
